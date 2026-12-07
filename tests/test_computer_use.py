@@ -129,19 +129,7 @@ def _run_target_harness(state_file: str) -> None:
 
     hinst = kernel32.GetModuleHandleW(None)
 
-    # Register and create Anchor window (holds foreground cleanly if allowed)
-    wc_anc = win32gui.WNDCLASS()
-    wc_anc.lpszClassName = f"CuAnchor_{os.getpid()}"
-    wc_anc.hInstance = hinst
-    wc_anc.lpfnWndProc = lambda h, m, w, l: (win32gui.PostQuitMessage(0) or 0) if m == win32con.WM_DESTROY else win32gui.DefWindowProc(h, m, w, l)
-    wc_anc.hbrBackground = win32con.COLOR_WINDOW + 1
-    cls_anc = win32gui.RegisterClass(wc_anc)
-    anc_hwnd = win32gui.CreateWindowEx(
-        0, cls_anc, "CuTestAnchor", win32con.WS_OVERLAPPEDWINDOW | win32con.WS_VISIBLE,
-        40, 40, 260, 140, 0, 0, hinst, None,
-    )
-
-    # Register Target window
+    # Register Target window (created without Anchor on the same UI thread)
     wc_tgt = win32gui.WNDCLASS()
     wc_tgt.lpszClassName = f"CuTarget_{os.getpid()}"
     wc_tgt.hInstance = hinst
@@ -201,7 +189,7 @@ def _run_target_harness(state_file: str) -> None:
     occ_hwnd = win32gui.CreateWindowEx(
         win32con.WS_EX_TOPMOST | win32con.WS_EX_NOACTIVATE,
         cls_occ, "CuTestOccluder",
-        win32con.WS_OVERLAPPEDWINDOW | win32con.WS_VISIBLE,
+        win32con.WS_OVERLAPPEDWINDOW,
         320, 60, 620, 500, 0, 0, hinst, None,
     )
     user32.SetWindowPos(
@@ -209,7 +197,6 @@ def _run_target_harness(state_file: str) -> None:
     )
 
     hwnds.update({
-        "anchor": int(anc_hwnd),
         "target": int(tgt_hwnd),
         "occluder": int(occ_hwnd),
         "action_btn": int(btn_action),
@@ -232,8 +219,46 @@ def _run_target_harness(state_file: str) -> None:
         user32.DispatchMessageW(ctypes.byref(msg))
 
 
+def _run_anchor_harness(state_file: str) -> None:
+    import win32con
+    import win32gui
+
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    try:
+        user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        pass
+
+    hinst = kernel32.GetModuleHandleW(None)
+    wc_anc = win32gui.WNDCLASS()
+    wc_anc.lpszClassName = f"CuAnchor_{os.getpid()}"
+    wc_anc.hInstance = hinst
+    wc_anc.lpfnWndProc = lambda h, m, w, l: (win32gui.PostQuitMessage(0) or 0) if m == win32con.WM_DESTROY else win32gui.DefWindowProc(h, m, w, l)
+    wc_anc.hbrBackground = win32con.COLOR_WINDOW + 1
+    cls_anc = win32gui.RegisterClass(wc_anc)
+    anc_hwnd = win32gui.CreateWindowEx(
+        0, cls_anc, "CuTestAnchor", win32con.WS_OVERLAPPEDWINDOW | win32con.WS_VISIBLE,
+        40, 40, 260, 140, 0, 0, hinst, None,
+    )
+    user32.SetForegroundWindow(wt.HWND(anc_hwnd))
+
+    tmp = state_file + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"anchor": int(anc_hwnd), "pid": os.getpid()}))
+    os.replace(tmp, state_file)
+
+    msg = wt.MSG()
+    while user32.GetMessageW(ctypes.byref(msg), 0, 0, 0) > 0:
+        user32.TranslateMessage(ctypes.byref(msg))
+        user32.DispatchMessageW(ctypes.byref(msg))
+
+
 if os.environ.get("CU_TEST_HARNESS_STATE"):
     _run_target_harness(os.environ["CU_TEST_HARNESS_STATE"])
+    sys.exit(0)
+if os.environ.get("CU_TEST_ANCHOR_STATE"):
+    _run_anchor_harness(os.environ["CU_TEST_ANCHOR_STATE"])
     sys.exit(0)
 
 
@@ -330,14 +355,17 @@ class _McpClient:
 
 class ComputerUseV41Tests(unittest.TestCase):
     harness_proc: Optional[subprocess.Popen[str]] = None
+    anchor_proc: Optional[subprocess.Popen[str]] = None
     harness_tmp: Optional[tempfile.TemporaryDirectory[str]] = None
     harness_state_path: Path
+    anchor_state_path: Path
     hwnds: Dict[str, int] = {}
 
     @classmethod
     def setUpClass(cls) -> None:
         cls.harness_tmp = tempfile.TemporaryDirectory(prefix="cu_test_v41_")
         cls.harness_state_path = Path(cls.harness_tmp.name) / "harness_state.json"
+        cls.anchor_state_path = Path(cls.harness_tmp.name) / "anchor_state.json"
         env = os.environ.copy()
         env["CU_TEST_HARNESS_STATE"] = str(cls.harness_state_path)
         cls.harness_proc = subprocess.Popen(
@@ -346,6 +374,7 @@ class ComputerUseV41Tests(unittest.TestCase):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        target_pid = 0
         deadline = time.time() + 10.0
         while time.time() < deadline:
             if cls.harness_state_path.exists():
@@ -353,12 +382,40 @@ class ComputerUseV41Tests(unittest.TestCase):
                     data = json.loads(cls.harness_state_path.read_text(encoding="utf-8"))
                     if "hwnds" in data and data["hwnds"].get("target"):
                         cls.hwnds = data["hwnds"]
+                        target_pid = int(data.get("pid") or 0)
                         break
                 except Exception:
                     pass
             time.sleep(0.05)
         if not cls.hwnds.get("target"):
             raise RuntimeError("Win32 GUI test harness failed to start cleanly.")
+
+        anc_env = os.environ.copy()
+        anc_env.pop("CU_TEST_HARNESS_STATE", None)
+        anc_env["CU_TEST_ANCHOR_STATE"] = str(cls.anchor_state_path)
+        cls.anchor_proc = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve())],
+            env=anc_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        anc_data: Dict[str, Any] = {}
+        anc_deadline = time.time() + 10.0
+        while time.time() < anc_deadline:
+            if cls.anchor_state_path.exists():
+                try:
+                    parsed = json.loads(cls.anchor_state_path.read_text(encoding="utf-8"))
+                    if parsed.get("anchor"):
+                        anc_data = parsed
+                        break
+                except Exception:
+                    pass
+            time.sleep(0.05)
+        if not anc_data.get("anchor"):
+            raise RuntimeError("Win32 Anchor harness failed to start cleanly.")
+        if target_pid and int(anc_data.get("pid") or 0) == target_pid:
+            raise RuntimeError("Anchor harness must run in a distinct OS process from target harness.")
+        cls.hwnds["anchor"] = int(anc_data["anchor"])
         time.sleep(0.15)
 
     @classmethod
@@ -371,15 +428,16 @@ class ComputerUseV41Tests(unittest.TestCase):
             cu_mcp.CAPTURE_SHM.close()
         except Exception:
             pass
-        if cls.harness_proc is not None:
-            try:
-                cls.harness_proc.terminate()
-                cls.harness_proc.wait(timeout=2.0)
-            except Exception:
+        for proc in (cls.anchor_proc, cls.harness_proc):
+            if proc is not None:
                 try:
-                    cls.harness_proc.kill()
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
                 except Exception:
-                    pass
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
         if cls.harness_tmp is not None:
             cls.harness_tmp.cleanup()
 
@@ -493,6 +551,8 @@ class ComputerUseV41Tests(unittest.TestCase):
         self.assertEqual(int(root_at_pt), occ, "Target button must be visually occluded by topmost occluder")
 
         fg_before = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+        if fg_before:
+            self.assertNotEqual(fg_before, tgt, "Target app must start in background before test_03")
         cur_before = _safe_cursor_pos()
 
         def _fmt_fg(h: int) -> str:
