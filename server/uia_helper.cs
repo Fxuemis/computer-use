@@ -28,6 +28,16 @@ namespace ComputerUseUiaHelper
         private const int MaxHungActionThreads = 8;
         private static int _hungActionThreads = 0;
         private const uint GW_OWNER = 4;
+        private const int GWL_STYLE = -16;
+        private const uint WM_COMMAND = 0x0111;
+        private const int BN_CLICKED = 0;
+        private const int BS_TYPEMASK = 0x0F;
+        private const int BS_PUSHBUTTON = 0x00;
+        private const int BS_DEFPUSHBUTTON = 0x01;
+        private const uint EM_SETSEL = 0x00B1;
+        private const uint EM_REPLACESEL = 0x00C2;
+        private const int ES_PASSWORD = 0x0020;
+        private const int ES_READONLY = 0x0800;
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
@@ -37,6 +47,98 @@ namespace ComputerUseUiaHelper
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetParent(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int GetDlgCtrlID(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessageW(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam);
+
+        private static string GetWindowClassName(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero) return "";
+            try
+            {
+                var sb = new StringBuilder(128);
+                int len = GetClassNameW(hWnd, sb, sb.Capacity);
+                return len > 0 ? sb.ToString(0, len) : "";
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static bool TryGetBackgroundWin32PushButton(
+            IntPtr rootHwnd,
+            int nativeHwnd,
+            out IntPtr btnHwnd,
+            out IntPtr parentHwnd,
+            out int ctrlId)
+        {
+            btnHwnd = IntPtr.Zero;
+            parentHwnd = IntPtr.Zero;
+            ctrlId = 0;
+            if (rootHwnd == IntPtr.Zero || nativeHwnd == 0 || nativeHwnd == rootHwnd.ToInt64()) return false;
+            try
+            {
+                if (GetForegroundWindow() == rootHwnd) return false;
+                btnHwnd = new IntPtr(nativeHwnd);
+                if (!IsChild(rootHwnd, btnHwnd)) return false;
+                if (!string.Equals(GetWindowClassName(btnHwnd), "Button", StringComparison.OrdinalIgnoreCase)) return false;
+                int btnType = GetWindowLong(btnHwnd, GWL_STYLE) & BS_TYPEMASK;
+                if (btnType != BS_PUSHBUTTON && btnType != BS_DEFPUSHBUTTON) return false;
+                parentHwnd = GetParent(btnHwnd);
+                if (parentHwnd == IntPtr.Zero) return false;
+                ctrlId = GetDlgCtrlID(btnHwnd);
+                return ctrlId > 0;
+            }
+            catch
+            {
+                btnHwnd = IntPtr.Zero;
+                parentHwnd = IntPtr.Zero;
+                ctrlId = 0;
+                return false;
+            }
+        }
+
+        private static bool TryGetBackgroundWin32Edit(
+            IntPtr rootHwnd,
+            int nativeHwnd,
+            out IntPtr editHwnd)
+        {
+            editHwnd = IntPtr.Zero;
+            if (rootHwnd == IntPtr.Zero || nativeHwnd == 0 || nativeHwnd == rootHwnd.ToInt64()) return false;
+            try
+            {
+                if (GetForegroundWindow() == rootHwnd) return false;
+                editHwnd = new IntPtr(nativeHwnd);
+                if (!IsChild(rootHwnd, editHwnd)) return false;
+                if (!string.Equals(GetWindowClassName(editHwnd), "Edit", StringComparison.OrdinalIgnoreCase)) return false;
+                int style = GetWindowLong(editHwnd, GWL_STYLE);
+                return (style & (ES_PASSWORD | ES_READONLY)) == 0;
+            }
+            catch
+            {
+                editHwnd = IntPtr.Zero;
+                return false;
+            }
+        }
 
         private static readonly JavaScriptSerializer Json = new JavaScriptSerializer
         {
@@ -1851,16 +1953,25 @@ namespace ComputerUseUiaHelper
                 if (hasInvoke)
                 {
                     var inv = (InvokePattern)pObj;
+                    IntPtr bgBtnHwnd, bgParentHwnd;
+                    int bgCtrlId;
+                    bool useBgWin32Cmd = TryGetBackgroundWin32PushButton(hwnd, nhwnd, out bgBtnHwnd, out bgParentHwnd, out bgCtrlId);
+                    string clickChannel = useBgWin32Cmd ? "uia_win32_command" : "uia_invoke";
                     Exception actionEx;
-                    bool isAsync = RunWithTimeout(() => inv.Invoke(), ActionTimeoutMs, out actionEx);
+                    bool isAsync = useBgWin32Cmd
+                        ? RunWithTimeout(
+                            () => SendMessageW(bgParentHwnd, WM_COMMAND, new IntPtr((BN_CLICKED << 16) | (bgCtrlId & 0xFFFF)), bgBtnHwnd),
+                            ActionTimeoutMs,
+                            out actionEx)
+                        : RunWithTimeout(() => inv.Invoke(), ActionTimeoutMs, out actionEx);
                     if (actionEx != null)
                     {
-                        return ActionExceptionResult("UIA Invoke", actionEx);
+                        return ActionExceptionResult(useBgWin32Cmd ? "Win32 WM_COMMAND" : "UIA Invoke", actionEx);
                     }
                     var res = new Dictionary<string, object>
                     {
                         { "ok", true },
-                        { "channel", "uia_invoke" },
+                        { "channel", clickChannel },
                         { "control_type", ct },
                         { "name", name },
                         { "token", string.IsNullOrEmpty(curTok) ? null : curTok },
@@ -2176,16 +2287,25 @@ namespace ComputerUseUiaHelper
                 newValue = existing + newValue;
             }
 
+            IntPtr bgEditHwnd;
+            bool useBgWin32Edit = TryGetBackgroundWin32Edit(hwnd, nhwnd, out bgEditHwnd);
+            string typeChannel = useBgWin32Edit ? "uia_win32_edit" : "uia_value";
             Exception setValEx;
-            bool isAsyncVal = RunWithTimeout(() => vp.SetValue(newValue), ValueTimeoutMs, out setValEx);
+            bool isAsyncVal = useBgWin32Edit
+                ? RunWithTimeout(() =>
+                {
+                    SendMessageW(bgEditHwnd, EM_SETSEL, IntPtr.Zero, new IntPtr(-1));
+                    SendMessageW(bgEditHwnd, EM_REPLACESEL, new IntPtr(1), newValue);
+                }, ValueTimeoutMs, out setValEx)
+                : RunWithTimeout(() => vp.SetValue(newValue), ValueTimeoutMs, out setValEx);
             if (setValEx != null)
             {
-                return ActionExceptionResult("UIA ValuePattern.SetValue", setValEx);
+                return ActionExceptionResult(useBgWin32Edit ? "Win32 EM_REPLACESEL" : "UIA ValuePattern.SetValue", setValEx);
             }
             var typeRes = new Dictionary<string, object>
             {
                 { "ok", true },
-                { "channel", "uia_value" },
+                { "channel", typeChannel },
                 { "control_type", ct },
                 { "name", name },
                 { "token", string.IsNullOrEmpty(curTok) ? null : curTok },
@@ -2348,7 +2468,7 @@ namespace ComputerUseUiaHelper
             {
                 try
                 {
-                    res = ExecuteActionOnElement(target, action, value, confirmed, riskKeywords);
+                    res = ExecuteActionOnElement(hwnd, target, action, value, confirmed, riskKeywords);
                 }
                 catch (ElementNotAvailableException)
                 {
@@ -2376,13 +2496,14 @@ namespace ComputerUseUiaHelper
                 {
                     return ErrorResult("Target element could not be resolved in current window state; refresh state with get_window_state.");
                 }
-                res = ExecuteActionOnElement(target, action, value, confirmed, riskKeywords);
+                res = ExecuteActionOnElement(hwnd, target, action, value, confirmed, riskKeywords);
             }
 
             return res;
         }
 
         private static Dictionary<string, object> ExecuteActionOnElement(
+            IntPtr hwnd,
             AutomationElement target,
             string action,
             string value,
@@ -2452,10 +2573,24 @@ namespace ComputerUseUiaHelper
                 if (normalized == "invoke")
                 {
                     var p = (InvokePattern)target.GetCurrentPattern(InvokePattern.Pattern);
+                    IntPtr bgBtnHwnd, bgParentHwnd;
+                    int bgCtrlId;
+                    int nhwnd = NearestNativeHwnd(target, hwnd.ToInt64());
+                    bool useBgWin32Cmd = TryGetBackgroundWin32PushButton(hwnd, nhwnd, out bgBtnHwnd, out bgParentHwnd, out bgCtrlId);
                     Exception ex;
-                    bool isAsync = RunWithTimeout(() => p.Invoke(), ActionTimeoutMs, out ex);
-                    if (ex != null) return ActionExceptionResult("UIA Invoke", ex);
-                    var res = new Dictionary<string, object> { { "ok", true }, { "action", "invoke" } };
+                    bool isAsync = useBgWin32Cmd
+                        ? RunWithTimeout(
+                            () => SendMessageW(bgParentHwnd, WM_COMMAND, new IntPtr((BN_CLICKED << 16) | (bgCtrlId & 0xFFFF)), bgBtnHwnd),
+                            ActionTimeoutMs,
+                            out ex)
+                        : RunWithTimeout(() => p.Invoke(), ActionTimeoutMs, out ex);
+                    if (ex != null) return ActionExceptionResult(useBgWin32Cmd ? "Win32 WM_COMMAND" : "UIA Invoke", ex);
+                    var res = new Dictionary<string, object>
+                    {
+                        { "ok", true },
+                        { "action", "invoke" },
+                        { "channel", useBgWin32Cmd ? "uia_win32_command" : "uia_invoke" }
+                    };
                     if (isAsync) MarkAsyncOutcome(res);
                     return res;
                 }
