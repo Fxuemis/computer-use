@@ -38,6 +38,25 @@ namespace ComputerUseUiaHelper
         private const uint EM_REPLACESEL = 0x00C2;
         private const int ES_PASSWORD = 0x0020;
         private const int ES_READONLY = 0x0800;
+        private const uint WM_HSCROLL = 0x0114;
+        private const uint WM_VSCROLL = 0x0115;
+        private const int SB_LINEUP = 0;
+        private const int SB_LINEDOWN = 1;
+        private const int SB_PAGEUP = 2;
+        private const int SB_PAGEDOWN = 3;
+        private const int SB_ENDSCROLL = 8;
+
+        private static readonly HashSet<string> _win32ScrollClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "ListBox",
+            "Edit",
+            "RichEdit20W",
+            "RichEdit20A",
+            "RICHEDIT50W",
+            "SysListView32",
+            "SysTreeView32",
+            "ComboLBox"
+        };
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
@@ -137,6 +156,53 @@ namespace ComputerUseUiaHelper
             {
                 editHwnd = IntPtr.Zero;
                 return false;
+            }
+        }
+
+        private static bool TryGetBackgroundWin32Scrollable(
+            IntPtr rootHwnd,
+            int nativeHwnd,
+            out IntPtr scrollHwnd)
+        {
+            scrollHwnd = IntPtr.Zero;
+            if (rootHwnd == IntPtr.Zero || nativeHwnd == 0 || nativeHwnd == rootHwnd.ToInt64()) return false;
+            try
+            {
+                if (GetForegroundWindow() == rootHwnd) return false;
+                scrollHwnd = new IntPtr(nativeHwnd);
+                if (!IsChild(rootHwnd, scrollHwnd)) return false;
+                string cls = GetWindowClassName(scrollHwnd);
+                return _win32ScrollClasses.Contains(cls);
+            }
+            catch
+            {
+                scrollHwnd = IntPtr.Zero;
+                return false;
+            }
+        }
+
+        private static int ScrollAmountToWin32Code(ScrollAmount amt)
+        {
+            if (amt == ScrollAmount.SmallDecrement) return SB_LINEUP;
+            if (amt == ScrollAmount.SmallIncrement) return SB_LINEDOWN;
+            if (amt == ScrollAmount.LargeDecrement) return SB_PAGEUP;
+            if (amt == ScrollAmount.LargeIncrement) return SB_PAGEDOWN;
+            return -1;
+        }
+
+        private static void SendWin32ScrollStep(IntPtr scrollHwnd, ScrollAmount hAmt, ScrollAmount vAmt)
+        {
+            int hCode = ScrollAmountToWin32Code(hAmt);
+            if (hCode >= 0)
+            {
+                SendMessageW(scrollHwnd, WM_HSCROLL, new IntPtr(hCode), IntPtr.Zero);
+                SendMessageW(scrollHwnd, WM_HSCROLL, new IntPtr(SB_ENDSCROLL), IntPtr.Zero);
+            }
+            int vCode = ScrollAmountToWin32Code(vAmt);
+            if (vCode >= 0)
+            {
+                SendMessageW(scrollHwnd, WM_VSCROLL, new IntPtr(vCode), IntPtr.Zero);
+                SendMessageW(scrollHwnd, WM_VSCROLL, new IntPtr(SB_ENDSCROLL), IntPtr.Zero);
             }
         }
 
@@ -2406,24 +2472,55 @@ namespace ComputerUseUiaHelper
             }
 
             int totalSteps = Math.Max(vSteps, hSteps);
-            for (int i = 0; i < totalSteps; i++)
+            int scrollNhwnd = NearestNativeHwnd(scrollEl, hwndVal);
+            IntPtr bgScrollHwnd;
+            bool useBgWin32Scroll = TryGetBackgroundWin32Scrollable(hwnd, scrollNhwnd, out bgScrollHwnd);
+            string scrollChannel = useBgWin32Scroll ? "uia_win32_scroll" : "uia_scroll";
+            Exception scrollEx;
+            bool isAsyncScroll;
+            if (useBgWin32Scroll)
             {
-                sp.Scroll(i < hSteps ? hAmt : ScrollAmount.NoAmount, i < vSteps ? vAmt : ScrollAmount.NoAmount);
+                isAsyncScroll = RunWithTimeout(() =>
+                {
+                    for (int i = 0; i < totalSteps; i++)
+                    {
+                        SendWin32ScrollStep(
+                            bgScrollHwnd,
+                            i < hSteps ? hAmt : ScrollAmount.NoAmount,
+                            i < vSteps ? vAmt : ScrollAmount.NoAmount);
+                    }
+                }, ActionTimeoutMs, out scrollEx);
+            }
+            else
+            {
+                isAsyncScroll = RunWithTimeout(() =>
+                {
+                    for (int i = 0; i < totalSteps; i++)
+                    {
+                        sp.Scroll(i < hSteps ? hAmt : ScrollAmount.NoAmount, i < vSteps ? vAmt : ScrollAmount.NoAmount);
+                    }
+                }, ActionTimeoutMs, out scrollEx);
+            }
+            if (scrollEx != null)
+            {
+                return ActionExceptionResult(useBgWin32Scroll ? "Win32 WM_VSCROLL/WM_HSCROLL" : "UIA ScrollPattern.Scroll", scrollEx);
             }
 
             string sCt = "Control";
             try { sCt = SafeControlTypeName(scrollEl.Current.ControlType); } catch { }
             string sTok = TryTokenForElement(hwndVal, scrollEl);
 
-            return new Dictionary<string, object>
+            var scrollRes = new Dictionary<string, object>
             {
                 { "ok", true },
-                { "channel", "uia_scroll" },
+                { "channel", scrollChannel },
                 { "steps", totalSteps },
                 { "control_type", sCt },
                 { "token", string.IsNullOrEmpty(sTok) ? null : sTok },
-                { "native_hwnd", NearestNativeHwnd(scrollEl, hwndVal) }
+                { "native_hwnd", scrollNhwnd }
             };
+            if (isAsyncScroll) MarkAsyncOutcome(scrollRes);
+            return scrollRes;
         }
 
         private static Dictionary<string, object> PerformAction(
@@ -2527,10 +2624,24 @@ namespace ComputerUseUiaHelper
                     }
                     var vp = (ValuePattern)target.GetCurrentPattern(ValuePattern.Pattern);
                     if (vp.Current.IsReadOnly) return ErrorResult("Target element ValuePattern is read-only.", "value_read_only");
+                    string setStr = value ?? "";
+                    IntPtr bgEditHwnd;
+                    bool useBgWin32Edit = TryGetBackgroundWin32Edit(hwnd, NearestNativeHwnd(target, hwnd.ToInt64()), out bgEditHwnd);
                     Exception valEx;
-                    bool isAsyncVal = RunWithTimeout(() => vp.SetValue(value ?? ""), ValueTimeoutMs, out valEx);
-                    if (valEx != null) return ActionExceptionResult("UIA ValuePattern.SetValue", valEx);
-                    var res = new Dictionary<string, object> { { "ok", true }, { "action", "set_value" } };
+                    bool isAsyncVal = useBgWin32Edit
+                        ? RunWithTimeout(() =>
+                        {
+                            SendMessageW(bgEditHwnd, EM_SETSEL, IntPtr.Zero, new IntPtr(-1));
+                            SendMessageW(bgEditHwnd, EM_REPLACESEL, new IntPtr(1), setStr);
+                        }, ValueTimeoutMs, out valEx)
+                        : RunWithTimeout(() => vp.SetValue(setStr), ValueTimeoutMs, out valEx);
+                    if (valEx != null) return ActionExceptionResult(useBgWin32Edit ? "Win32 EM_REPLACESEL" : "UIA ValuePattern.SetValue", valEx);
+                    var res = new Dictionary<string, object>
+                    {
+                        { "ok", true },
+                        { "action", "set_value" },
+                        { "channel", useBgWin32Edit ? "uia_win32_edit" : "uia_value" }
+                    };
                     if (isAsyncVal) MarkAsyncOutcome(res);
                     return res;
                 }
@@ -2670,15 +2781,24 @@ namespace ComputerUseUiaHelper
                     else if (normalized == "scroll_down") vAmt = ScrollAmount.SmallIncrement;
                     else if (normalized == "scroll_left") hAmt = ScrollAmount.SmallDecrement;
                     else if (normalized == "scroll_right") hAmt = ScrollAmount.SmallIncrement;
-                    try
+                    IntPtr bgScrollHwnd;
+                    bool useBgWin32Scroll = TryGetBackgroundWin32Scrollable(hwnd, NearestNativeHwnd(target, hwnd.ToInt64()), out bgScrollHwnd);
+                    Exception sEx;
+                    bool isAsyncScroll = useBgWin32Scroll
+                        ? RunWithTimeout(() => SendWin32ScrollStep(bgScrollHwnd, hAmt, vAmt), ActionTimeoutMs, out sEx)
+                        : RunWithTimeout(() => p.Scroll(hAmt, vAmt), ActionTimeoutMs, out sEx);
+                    if (sEx != null)
                     {
-                        p.Scroll(hAmt, vAmt);
+                        return ActionExceptionResult(useBgWin32Scroll ? "Win32 WM_VSCROLL/WM_HSCROLL" : "UIA ScrollPattern.Scroll", sEx);
                     }
-                    catch (Exception sEx)
+                    var res = new Dictionary<string, object>
                     {
-                        return ActionExceptionResult("UIA ScrollPattern.Scroll", sEx);
-                    }
-                    return new Dictionary<string, object> { { "ok", true }, { "action", normalized } };
+                        { "ok", true },
+                        { "action", normalized },
+                        { "channel", useBgWin32Scroll ? "uia_win32_scroll" : "uia_scroll" }
+                    };
+                    if (isAsyncScroll) MarkAsyncOutcome(res);
+                    return res;
                 }
                 if (normalized == "raise")
                 {
