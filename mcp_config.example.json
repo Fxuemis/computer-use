@@ -1,0 +1,33 @@
+{
+  "mcpServers": {
+    "computer-use": {
+      "command": "<PATH_TO_PYTHON>",
+      "args": [
+        "-u",
+        "<PATH_TO_PLUGIN>/server/computer_use_mcp.py"
+      ],
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      },
+      "tools": {
+        "list_apps": { "eager": false },
+        "list_windows": { "eager": true },
+        "get_window": { "eager": false },
+        "launch_app": { "eager": false },
+        "activate_window": { "eager": false },
+        "get_window_state": { "eager": false },
+        "click": { "eager": false },
+        "click_text": { "eager": false },
+        "wait_for": { "eager": false },
+        "press_key": { "eager": false },
+        "type_text": { "eager": false },
+        "scroll": { "eager": false },
+        "drag": { "eager": false },
+        "set_value": { "eager": false },
+        "perform_secondary_action": { "eager": false },
+        "batch_actions": { "eager": false },
+        "doctor": { "eager": false }
+      }
+    }
+  }
+}

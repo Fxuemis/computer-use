@@ -1,0 +1,11 @@
+{
+  "override_defaults": false,
+  "require_confirmation_for_high_risk": true,
+  "blocked_process_names": [],
+  "blocked_title_substrings": [],
+  "system_settings_security_titles": [],
+  "high_risk_keywords": [],
+  "blocked_keys": [],
+  "allowed_launch_apps": [],
+  "allowed_launch_arg_apps": []
+}

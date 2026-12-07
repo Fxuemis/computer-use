@@ -1,0 +1,22 @@
+# Compiled C# helpers (built locally or in CI via build.ps1)
+bin/*.exe
+bin/*.old*
+bin/*.tmp
+
+# Local MCP configuration & runtime caches
+mcp_config.json
+.cache/
+
+# Python artifacts & environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

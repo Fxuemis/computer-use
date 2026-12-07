@@ -1,0 +1,13 @@
+{
+  "name": "computer-use",
+  "displayName": "Computer Use",
+  "version": "4.1.0",
+  "description": "Hardened background-first Windows desktop and UWP automation (No-Foreground Contract, pooled Windows.Graphics.Capture, UIA timeouts/circuit breaker & strict mode, Win32 PostMessage/UIPI guards, policy.json/password/confirmation gates, multi-lang shared-memory WinRT OCR, fault-tolerant batch_actions, and doctor).",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "List my open Windows apps and inspect one of them",
+    "Open Calculator and compute 128 * 64 using the UI",
+    "Take a screenshot of an open app and adjust a setting for me"
+  ],
+  "author": "fxue"
+}
