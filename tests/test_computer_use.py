@@ -495,6 +495,27 @@ class ComputerUseV41Tests(unittest.TestCase):
         fg_before = int(ctypes.windll.user32.GetForegroundWindow() or 0)
         cur_before = _safe_cursor_pos()
 
+        def _fmt_fg(h: int) -> str:
+            if not h:
+                return "0(none)"
+            try:
+                pid, pname, _ = cu_mcp._resolve_process_info(h)
+                cls_n = cu_mcp._get_window_class(h)
+                ttl = cu_mcp._get_window_title(h)
+                return f"{h}(pid={pid}, proc={pname!r}, cls={cls_n!r}, title={ttl!r})"
+            except Exception as exc:
+                return f"{h}(err={exc!r})"
+
+        def _assert_fg_unchanged(step_name: str) -> None:
+            cur_fg = int(ctypes.windll.user32.GetForegroundWindow() or 0)
+            self.assertEqual(
+                cur_fg,
+                fg_before,
+                f"Foreground changed at step '{step_name}': before={_fmt_fg(fg_before)} "
+                f"after={_fmt_fg(cur_fg)} | tgt={tgt}, occ={occ}, anc={self.hwnds.get('anchor')}, "
+                f"cursor={cu_mcp.AGENT_CURSOR.hwnd}",
+            )
+
         state, _, _ = cu_mcp.tool_get_window_state({
             "window_id": tgt,
             "include_screenshot": True,
@@ -502,6 +523,7 @@ class ComputerUseV41Tests(unittest.TestCase):
             "include_ocr": True,
             "delivery_mode": "background",
         })
+        _assert_fg_unchanged("get_window_state")
         tree_txt = state["accessibility"]["tree"]
         m_tree = re.match(r"^<(untrusted_ui_text_[0-9a-f]{8})>\n.*\n</\1>$", tree_txt, re.DOTALL)
         self.assertIsNotNone(m_tree, f"Expected nonce untrusted tag on tree: {tree_txt[:80]!r}")
@@ -512,6 +534,7 @@ class ComputerUseV41Tests(unittest.TestCase):
 
         before_clicks = self._read_harness_metrics()["action_clicks"]
         cu_mcp.tool_click_text({"window_id": tgt, "text": "ActionBtn", "delivery_mode": "background"})
+        _assert_fg_unchanged("click_text(ActionBtn)")
         self.assertGreaterEqual(self._wait_metric("action_clicks", before_clicks + 1), before_clicks + 1)
 
         ed_rect = wt.RECT()
@@ -527,6 +550,7 @@ class ComputerUseV41Tests(unittest.TestCase):
             "clear_first": True,
             "delivery_mode": "background",
         })
+        _assert_fg_unchanged("type_text(HelloV41)")
         # Check typed text via in-process harness state (cross-process GetWindowText doesn't read EDIT text)
         deadline = time.time() + 6.0
         buf_txt = ""
@@ -540,6 +564,7 @@ class ComputerUseV41Tests(unittest.TestCase):
         # Background press_key (Ctrl+A + BackSpace) on Edit
         cu_mcp.tool_press_key({"window_id": tgt, "key": "Ctrl+A", "delivery_mode": "background"})
         cu_mcp.tool_press_key({"window_id": tgt, "key": "BackSpace", "delivery_mode": "background"})
+        _assert_fg_unchanged("press_key(Ctrl+A+BackSpace)")
         deadline = time.time() + 3.0
         while time.time() < deadline:
             if str(self._read_harness_metrics().get("edit_text", "")) == "":
@@ -558,10 +583,9 @@ class ComputerUseV41Tests(unittest.TestCase):
             "scroll_y": 120,
             "delivery_mode": "background",
         })
+        _assert_fg_unchanged("scroll(listbox)")
 
-        fg_after = int(ctypes.windll.user32.GetForegroundWindow() or 0)
         cur_after = _safe_cursor_pos()
-        self.assertEqual(fg_after, fg_before)
         if cur_before is not None and cur_after is not None:
             self.assertEqual(cur_after, cur_before)
 
