@@ -1,5 +1,6 @@
 # Computer Use MCP Server for Windows
 
+[![CI](https://github.com/Fxuemis/computer-use/actions/workflows/ci.yml/badge.svg)](https://github.com/Fxuemis/computer-use/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/badge/release-v0.4.1--beta.1-orange.svg)](https://github.com/Fxuemis/computer-use/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)](#requirements)
@@ -149,6 +150,8 @@ python -m unittest discover -s tests -v
 ```
 
 [`tests/test_computer_use.py`](tests/test_computer_use.py) spawns real out-of-process target, topmost-occluder, and anchor Win32 windows and verifies 24 scenarios: invariant foreground/cursor/z-order during occluded background actions, non-blocking modal invocations, sleeping-helper timeout & silent-hang `_terminate` without deadlock, batch hard-stops/cancellation, additive/fail-closed `policy.json`, UIPI elevation checks, `GW_OWNER` popups, multi-language OCR, minimized window respect, nonce `<untrusted_ui_text>` wrapping, and modular package integrity.
+
+GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) compiles all three C# helpers from source (`.\build.ps1`) and runs the full 24-test suite on `windows-latest` on every push and pull request.
 
 ---
 
