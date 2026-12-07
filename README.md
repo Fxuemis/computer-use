@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6.svg)](#requirements)
 
-> **Status:** Initial public pre-release (`v0.4.1-beta.1`, MCP server `4.1.0`). Audited security & IPC hardening, self-contained Win32/UIA test suite (23 tests); expect module refactoring before `v1.0.0`. See [`THREAT_MODEL.md`](THREAT_MODEL.md).
+> **Status:** Pre-release (`v0.4.1-beta.1`, MCP server `4.1.0`). Audited security & IPC hardening, modular `server/cu/` package layout, and self-contained Win32/UIA test suite (24 tests). See [`THREAT_MODEL.md`](THREAT_MODEL.md).
 
 A **background-first** Windows desktop and UWP MCP server built for AI agents. Unlike screenshot + foreground `SendInput` wrappers that hijack your mouse and keyboard, `computer-use` operates target windows **behind your active desktop** via UI Automation, Win32 child messaging, `PrintWindow` / pooled `Windows.Graphics.Capture`, and zero-disk shared-memory WinRT OCR—failing loudly with structured `background_unavailable` whenever a surface genuinely requires foreground focus.
 
@@ -27,7 +27,7 @@ python -m unittest discover -s tests -v
 ```
 
 ### 2. Connect Your MCP Client
-Copy [`mcp_config.example.json`](mcp_config.example.json) to `mcp_config.json` (git-ignored) and set your Python path and clone location:
+`computer-use` is a standard **stdio JSON-RPC MCP server** (protocols `2024-11-05`, `2025-03-26`, `2025-06-18`) and works with Claude Desktop, Cursor, VS Code, Antigravity, or any MCP client supporting custom local stdio servers. Copy [`mcp_config.example.json`](mcp_config.example.json) to `mcp_config.json` (git-ignored) and set your Python path and clone location:
 
 ```json
 {
@@ -73,13 +73,29 @@ All tools default to **`delivery_mode="background"`**. Rather than silently stea
 
 - **3-Rung Action Delivery Ladder:**
   1. **UIA Smart Patterns (`uia_helper.exe`):** Cached `CacheRequest` trees with durable `@e_xxxxxxxx` `element_token`s, smart ancestor climbing (`strict` mode & `resolved` metadata), timeout-guarded invocation (`1.5s–2.0s`), and per-process UIA circuit breakers.
-  2. **Win32 Child Routing (`computer_use_mcp.py`):** Occluded-safe child HWND dispatch blocking unsafe Chromium/UWP sinks.
+  2. **Win32 Child Routing ([`server/cu/input_delivery.py`](server/cu/input_delivery.py)):** Occluded-safe child HWND dispatch blocking unsafe Chromium/UWP sinks.
   3. **Verified Hardware `SendInput` (`"auto"` / `"foreground"`):** UIPI elevation check (`target_elevated`), `WindowFromPoint` occlusion verification, and foreground ownership check (`_ensure_foreground_belongs_to_target`) before keystrokes.
 - **Hybrid Non-Intrusive Observation:** `PrintWindow(PW_RENDERFULLCONTENT)` with DWM extended-frame shadow cropping -> pooled `Windows.Graphics.Capture` (`WGC`, marking cached frames `stale: true`) -> Set-of-Mark (`annotate=true`) -> zero-disk shared-memory WinRT OCR (`ocr_helper.exe`, multi-language `ocr_lang`) -> excluded-from-capture cyan Agent Cursor (`WDA_EXCLUDEFROMCAPTURE`).
 - **Code-Enforced Safety & IPC Hardening:**
   - Deadlock-free `StdioJsonWorker`, global cancellable `_MUTATION_LOCK`, and non-retry semantics on mutating timeouts/exceptions (`action_may_have_executed`, `async_action_uncertain`).
   - Fail-closed password field blocking across UIA (`IsPassword` + ancestor + `GW_OWNER` owned-popup + global focus checks), Win32 `ES_PASSWORD`, and Rung 2 `WM_CHAR`.
-  - Single-use 60s bound `confirmation_token` gates (EN/SC/TC/JA + NFKC/zero-width normalization + `AutomationId` + dialog context) and per-call random-nonce `<untrusted_ui_text_<hex8>>` wrapping. See [`THREAT_MODEL.md`](THREAT_MODEL.md).
+  - Single-use 60s bound `confirmation_token` gates (EN/SC/TC/JA + NFKC/zero-width normalization + `AutomationId` + dialog context) and per-call random-nonce `<untrusted_ui_text_<hex8>>` wrapping. **Important:** `confirmation_token` is a structural double-check against accidental or injected retries, **not** a cryptographic human-approval boundary—keep your MCP host's human approval enabled for mutating tools (native MCP Elicitation is on the roadmap). See [`THREAT_MODEL.md`](THREAT_MODEL.md).
+
+---
+
+## Architecture & Audit Map
+
+[`server/computer_use_mcp.py`](server/computer_use_mcp.py) is a thin backward-compatible stdio entrypoint/facade delegating to focused modules under [`server/cu/`](server/cu):
+
+| Module / Source | Responsibility |
+| --- | --- |
+| [`server/cu/security.py`](server/cu/security.py) | **Primary Security Boundary:** Fail-closed `policy.json` loader, password guards, confirmation nonces, elevation checks, and random-nonce `<untrusted_ui_text>` wrapping |
+| [`server/cu/win32_api.py`](server/cu/win32_api.py) & [`server/cu/windows.py`](server/cu/windows.py) | Private `ctypes.WinDLL` 64-bit Win32 signatures, DPI init, desktop/process/elevation inspection, framework detection |
+| [`server/cu/state.py`](server/cu/state.py), [`server/cu/ipc.py`](server/cu/ipc.py), [`server/cu/errors.py`](server/cu/errors.py) | Cancellation context, cancellable `_MUTATION_LOCK`, UIA circuit breakers, deadlock-free `StdioJsonWorker`, shared-memory buffers, structured errors |
+| [`server/cu/capture.py`](server/cu/capture.py) & [`server/cu/overlay.py`](server/cu/overlay.py) | `PrintWindow` / pooled `WGC` capture, SoM annotation, WinRT OCR matching, excluded-from-capture Agent Cursor overlay |
+| [`server/cu/input_delivery.py`](server/cu/input_delivery.py) | Rung 2 Win32 child `PostMessageW` routing and Rung 3 verified foreground `SendInput` |
+| [`server/cu/tools_*.py`](server/cu), [`server/cu/schemas.py`](server/cu/schemas.py), [`server/cu/rpc.py`](server/cu/rpc.py) | 17 MCP tools (`discovery`, `pointer`, `text`, `batch`), JSON schemas/annotations, async JSON-RPC dispatch loop |
+| `server/*.cs` (`uia_helper`, `ocr_helper`, `capture_helper`) | Self-contained .NET Framework 4.x helpers compiled cleanly from source via `build.ps1` |
 
 ---
 
@@ -101,7 +117,7 @@ All tools default to **`delivery_mode="background"`**. Rather than silently stea
 }
 ```
 
-If you are developing inside an **isolated sandbox/VM** and deliberately want to loosen built-in defaults, edit `BLOCKED_PROCESS_NAMES` directly in [`server/computer_use_mcp.py`](server/computer_use_mcp.py) (keep `policy.json` read-only in production).
+If you are developing inside an **isolated sandbox/VM** and deliberately want to loosen built-in defaults, edit `BLOCKED_PROCESS_NAMES` directly in [`server/cu/security.py`](server/cu/security.py) (keep `policy.json` read-only in production).
 
 ---
 
@@ -132,7 +148,7 @@ Full schemas and confirmation rules: [`skills/computer-use/references/api.md`](s
 python -m unittest discover -s tests -v
 ```
 
-[`tests/test_computer_use.py`](tests/test_computer_use.py) spawns real out-of-process target, topmost-occluder, and anchor Win32 windows and verifies 23 scenarios: invariant foreground/cursor/z-order during occluded background actions, non-blocking modal invocations, sleeping-helper timeout & silent-hang `_terminate` without deadlock, batch hard-stops/cancellation, additive/fail-closed `policy.json`, UIPI elevation checks, `GW_OWNER` popups, multi-language OCR, minimized window respect, and nonce `<untrusted_ui_text>` wrapping.
+[`tests/test_computer_use.py`](tests/test_computer_use.py) spawns real out-of-process target, topmost-occluder, and anchor Win32 windows and verifies 24 scenarios: invariant foreground/cursor/z-order during occluded background actions, non-blocking modal invocations, sleeping-helper timeout & silent-hang `_terminate` without deadlock, batch hard-stops/cancellation, additive/fail-closed `policy.json`, UIPI elevation checks, `GW_OWNER` popups, multi-language OCR, minimized window respect, nonce `<untrusted_ui_text>` wrapping, and modular package integrity.
 
 ---
 
@@ -146,7 +162,6 @@ python -m unittest discover -s tests -v
 
 ## Roadmap (`0.x` Pre-Release)
 
-- Split `server/computer_use_mcp.py` into focused modules (`win32/`, `capture/`, `ocr/`, `security/`, `tools/`).
 - Optional MSAA/`IAccessible` fallback for legacy controls where cached UIA hangs.
 - Native MCP Elicitation integration alongside single-use `confirmation_token` nonces.
 - Optional interactive-session daemon / named-pipe bridge for hosts running the MCP client inside Session 0.
