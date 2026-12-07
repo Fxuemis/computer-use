@@ -1445,49 +1445,52 @@ finally:
         # 2. Targetless foreground type_text & press_key blocked when focus is on ES_PASSWORD HWND
         with mock.patch.object(cu_mcp.input_delivery, "_get_gui_focused_hwnd", return_value=pass_hwnd):
             with mock.patch.object(cu_mcp.capture, "_activate_hwnd"):
-                with self.assertRaises(cu_mcp.SafetyPolicyError) as ctx_tt:
-                    cu_mcp.tool_type_text({"window_id": tgt, "text": "secret", "delivery_mode": "foreground"})
-                self.assertEqual(ctx_tt.exception.code, "password_field_blocked")
+                with mock.patch.object(cu_mcp.win32_api, "_get_foreground_hwnd", return_value=tgt):
+                    with self.assertRaises(cu_mcp.SafetyPolicyError) as ctx_tt:
+                        cu_mcp.tool_type_text({"window_id": tgt, "text": "secret", "delivery_mode": "foreground"})
+                    self.assertEqual(ctx_tt.exception.code, "password_field_blocked")
 
-                with self.assertRaises(cu_mcp.SafetyPolicyError) as ctx_pk:
-                    cu_mcp.tool_press_key({"window_id": tgt, "key": "a", "delivery_mode": "foreground"})
-                self.assertEqual(ctx_pk.exception.code, "password_field_blocked")
+                    with self.assertRaises(cu_mcp.SafetyPolicyError) as ctx_pk:
+                        cu_mcp.tool_press_key({"window_id": tgt, "key": "a", "delivery_mode": "foreground"})
+                    self.assertEqual(ctx_pk.exception.code, "password_field_blocked")
 
-                with self.assertRaises(cu_mcp.SafetyPolicyError) as ctx_copy:
-                    cu_mcp.tool_press_key({"window_id": tgt, "key": "Ctrl+c", "delivery_mode": "foreground"})
-                self.assertEqual(ctx_copy.exception.code, "password_field_blocked")
+                    with self.assertRaises(cu_mcp.SafetyPolicyError) as ctx_copy:
+                        cu_mcp.tool_press_key({"window_id": tgt, "key": "Ctrl+c", "delivery_mode": "foreground"})
+                    self.assertEqual(ctx_copy.exception.code, "password_field_blocked")
 
         # 3. UIA inspect_focused password & helper failure both fail closed
         with mock.patch.object(cu_mcp.input_delivery, "_get_gui_focused_hwnd", return_value=0):
-            with mock.patch.object(cu_mcp.capture, "_activate_hwnd"):
-                with mock.patch.object(
-                    cu_mcp.UIA,
-                    "call",
-                    return_value={"ok": True, "found": True, "control_type": "Edit", "is_password": True},
-                ):
-                    with self.assertRaises(cu_mcp.SafetyPolicyError) as ctx_uia_pw:
-                        cu_mcp.tool_press_key({"window_id": tgt, "key": "Ctrl+c", "delivery_mode": "foreground"})
-                    self.assertEqual(ctx_uia_pw.exception.code, "password_field_blocked")
+            with mock.patch.object(cu_mcp.input_delivery, "_get_global_gui_focused_hwnd", return_value=0):
+                with mock.patch.object(cu_mcp.capture, "_activate_hwnd"):
+                    with mock.patch.object(cu_mcp.win32_api, "_get_foreground_hwnd", return_value=tgt):
+                        with mock.patch.object(
+                            cu_mcp.UIA,
+                            "call",
+                            return_value={"ok": True, "found": True, "control_type": "Edit", "is_password": True},
+                        ):
+                            with self.assertRaises(cu_mcp.SafetyPolicyError) as ctx_uia_pw:
+                                cu_mcp.tool_press_key({"window_id": tgt, "key": "Ctrl+c", "delivery_mode": "foreground"})
+                            self.assertEqual(ctx_uia_pw.exception.code, "password_field_blocked")
 
-                # Navigation keys Tab / Escape still allowed to escape a password box
-                with mock.patch.object(
-                    cu_mcp.UIA,
-                    "call",
-                    return_value={"ok": True, "found": True, "control_type": "Edit", "is_password": True},
-                ):
-                    with mock.patch.object(cu_mcp.input_delivery, "_send_key_chord"):
-                        nav_res = cu_mcp.tool_press_key({"window_id": tgt, "key": "Tab", "delivery_mode": "foreground"})
-                        self.assertEqual(nav_res["delivery_used"], "foreground")
+                        # Navigation keys Tab / Escape still allowed to escape a password box
+                        with mock.patch.object(
+                            cu_mcp.UIA,
+                            "call",
+                            return_value={"ok": True, "found": True, "control_type": "Edit", "is_password": True},
+                        ):
+                            with mock.patch.object(cu_mcp.input_delivery, "_send_key_chord"):
+                                nav_res = cu_mcp.tool_press_key({"window_id": tgt, "key": "Tab", "delivery_mode": "foreground"})
+                                self.assertEqual(nav_res["delivery_used"], "foreground")
 
-                # UIA inspect_focused failure (ok=False) fails closed!
-                with mock.patch.object(
-                    cu_mcp.UIA,
-                    "call",
-                    return_value={"ok": False, "code": "helper_timeout", "error": "timed out"},
-                ):
-                    with self.assertRaises(cu_mcp.SafetyPolicyError) as ctx_fail_closed:
-                        cu_mcp.tool_type_text({"window_id": tgt, "text": "x", "delivery_mode": "foreground"})
-                    self.assertEqual(ctx_fail_closed.exception.code, "password_field_blocked")
+                        # UIA inspect_focused failure (ok=False) fails closed!
+                        with mock.patch.object(
+                            cu_mcp.UIA,
+                            "call",
+                            return_value={"ok": False, "code": "helper_timeout", "error": "timed out"},
+                        ):
+                            with self.assertRaises(cu_mcp.SafetyPolicyError) as ctx_fail_closed:
+                                cu_mcp.tool_type_text({"window_id": tgt, "text": "x", "delivery_mode": "foreground"})
+                            self.assertEqual(ctx_fail_closed.exception.code, "password_field_blocked")
 
     def test_07e_policy_additive_and_fail_closed(self) -> None:
         tgt = self.hwnds["target"]
